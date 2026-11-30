@@ -1,0 +1,8 @@
+slot_mux_node:
+  ros__parameters:
+    device_id: 101
+    slots_per_node: 5
+    boards: ["Sakuraou_foot","Sakuraou_dice"]
+    timeout_modes: ["zero","hold"]
+    timeout_sec: 0.5
+    publish_rate_hz: 50.0

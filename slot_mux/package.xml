@@ -3,7 +3,7 @@
 <package format="3">
   <name>slot_mux</name>
   <version>0.0.0</version>
-  <description>ros2can の24スロットフレームの1スロットずつを「名前付きチャンネル」として扱い、ros2canスロット指令の合成/分解/検査 を担うノード</description>
+  <description>基板ごとの指令トピック(slots_per_node個)をnodeの順につなげ、ros2canのserial_tx_[ID](24スロット)にして送るノード。基板ごとのタイムアウト(zero/hold)付き</description>
   <maintainer email="showticbye314@gmail.com">showticbye</maintainer>
   <license>Apache-2.0</license>
 

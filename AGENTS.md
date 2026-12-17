@@ -15,7 +15,7 @@ ROS 2 Jazzy / Ubuntu 24.04 が前提。
 
 | パス | 内容 | 状態 |
 |:---|:---|:---|
-| `slot_mux/` | 基板ごとの指令トピックを node の順につなげて、ros2can の `serial_tx_[ID]` (24スロット) にして送る | 作成中。一定周期で送るところまで。基板トピックの受け取りとタイムアウトは予定 |
+| `slot_mux/` | 基板ごとの指令トピックを node の順につなげて、ros2can の `serial_tx_[ID]` (24スロット) にして送る | 完成 (受け取り・基板ごとのタイムアウト・launch)。実機での確認はまだ |
 | `omuni_teleop/` | 4輪オムニの走行ノード (`take_omuni`) | 書きかけ。slot_mux に合わせた作りにはまだなっていない |
 | `central_control/` | モード切替・非常停止・入力選択 (判断の担当) | 予定。中身はまだない |
 
@@ -25,8 +25,8 @@ ROS 2 Jazzy / Ubuntu 24.04 が前提。
 ### 信号の流れ (予定を含む)
 
 ```
-PS4 ×2 → joy_node ×2 → central_control → omuni_teleop ──→ Sakuraou_foot/tx (5個) ─┐
-                                        → 機構ノード   ──→ Sakuraou_dice/tx (5個) ─┤
+PS4 ×2 → joy_node ×2 → central_control → omuni_teleop ──→ Sakuraou_foot_tx (5個) ─┐
+                                        → 機構ノード   ──→ Sakuraou_dice_tx (5個) ─┤
                                                                                     ↓
                                                                                 slot_mux
                                                                                     ↓ serial_tx_101 (24個)
@@ -41,14 +41,20 @@ ros2can (PC) ⇔ USB ⇔ 足回り基板 (CANホスト, node0) ⇔ CAN ⇔ dice 
 cd ~/Robocon_RRST/rrst-ros2-ws-Harurobo27-Sakuraou
 colcon build --packages-select slot_mux
 source install/setup.bash
-ros2 run slot_mux slot_mux_node --ros-args --params-file install/slot_mux/share/slot_mux/config/slot_mux.yaml
+ros2 launch slot_mux slot_mux.launch.py
 
-# 確認 (別のターミナルで)
+# 確認 (別のターミナルで。launch が LOCALHOST を付けるので、こちらも付けないと見えない)
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 ros2 topic echo /serial_tx_101
 ros2 topic hz /serial_tx_101
+ros2 topic pub -r 10 /Sakuraou_foot_tx std_msgs/msg/Int16MultiArray "{data: [1,2,3,4,5]}"
 ```
 
-`--params-file` を付けずに起動すると `boards` が空になり、`[FATAL]` で止まる。これは正しい動き。
+- **git は内側、colcon は外側。** 内側のリポジトリの中で `colcon build` すると、内側に `build/` `install/` `log/`
+  ができて、外側の `install/` と混ざる(`.gitignore` に入っているので git には入らない)。
+- launch を使わずに `ros2 run` で起動するときは `--params-file install/slot_mux/share/slot_mux/config/slot_mux.yaml`
+  を付ける。付けないと `boards` が空になり、`[FATAL]` で止まる。これは正しい動き。
+- 機体なしで確かめる手順と、期待される出力は `slot_mux/README.md`「機体なしで動きを確かめる」にある。
 
 このリポジトリには CI (`.github/`) もテストのコードも無い。外側のワークスペースの CI はこのリポジトリを
 含まないので、push してもビルドは自動で確かめられない。変更したら手元でビルドと起動を確かめる。
@@ -82,6 +88,13 @@ ros2 topic hz /serial_tx_101
   ノードのコンストラクタで投げた例外は `main` で受けて `RCLCPP_FATAL` を出して終わる。
   制御周期の中(`assembleFrame` など)では、長さが違う配列は `continue` で飛ばして0のままにする。
   試合中にノードが落ちるのを避けるため。
+  - `rclcpp::Time` の引き算は、時計の種類が違うと例外を投げる。`last_rx_time_` を `resize` ではなく
+    `assign(数, now())` で埋めているのはこのため。空の `rclcpp::Time` を作って比べない。
+- **基板ごとのタイムアウトは、箱を空にすることで0にしている。** `zero` は `board_data_[k].clear()` するだけで、
+  `assembleFrame` が空(長さ違い)の箱を飛ばして0にする。`timed_out_` は WARN / INFO を1回だけ出すためのフラグ。
+  `hold` は箱を空にしないので、このフラグが無いと周期ごとに WARN が出続ける(実際に 3.5秒で175回出た)。
+- **YAML のパラメータ名を間違えても、ROS は黙って無視して既定値で動く。** 名前を変えるときは、
+  コードの `declare_parameter` と YAML と README のパラメータ表を必ず一緒に直す。
 - 各 local 番号の意味(どれがモーターで、どれがサーボか)は、基板のファーム(`BOARD_VARIANT`)で決まる。
   既存のバリアント(SOKI/MES/SS)ではモータードライバが最大2つなので、足回り基板(MD 4つ + エンコーダ 4つ)
   には新しいバリアントが要る。dice 基板(サーボ + エアシリンダ)のバリアントは未定(`BOARD_SS` は
@@ -93,14 +106,16 @@ ros2 topic hz /serial_tx_101
 このコードは実機のモーター・サーボ・電磁弁を動かす。スロットの割り当て、値の範囲(クランプ)、
 起動時やタイムアウト時の出力に関わる変更は、意図しない動作につながりうることをユーザーに明示する。
 
-- **今の slot_mux は、起動するとすぐ全スロット0を送り続ける。** モーターは止まるが、**サーボは0度へ動く**。
-  基板ごとのタイムアウトの `hold` (最後の値を保つ) ができるまでは、サーボの基板をつないで起動するときに
-  注意する。
-- **ファームには、PC との通信が切れたときの自動停止が無い。** ros2can の CAN_HOST 系のモードは、
-  最後の指令を保持し続ける(ros2can の AGENTS.md「安全」の章)。
-- ros2can の `tx_watchdog_sec` (既定は無効) は、`serial_tx_[ID]` が途切れると**全スロットを0にする**。
-  サーボも0度へ動くので、桜凰では基板ごとに止め方を選べる slot_mux のタイムアウト(予定)を使う。
-  止め方は `timeout_modes` で、MD 基板は `zero`、サーボ・電磁弁の基板は `hold`。
+- **slot_mux は、起動した直後は全スロット0を送る。** まだ何も届いていない基板は、`hold` でも0になる
+  (「最後の値」がまだ無いため)。モーターは止まるが、**サーボは0度へ動く**。
+- 担当ノードが落ちたときは、slot_mux の基板ごとのタイムアウトで止める。止め方は `timeout_modes` で、
+  MD 基板は `zero`、サーボ・電磁弁の基板は `hold`。ros2can の `tx_watchdog_sec` (既定は無効) は
+  `serial_tx_[ID]` が途切れると**全スロットを0にする**(サーボも0度へ動く)ので、こちらは使っていない。
+- **slot_mux 自体が落ちたときの止め方は、まだ入っていない。** ros2can (`--nogui`) は最後の1枚を 20Hz で
+  送り直し続ける(`ros2can/ros2can/tx_watchdog.py`)ので、ファームから見ると通信が切れず、足回りの MD は最後の値で
+  回り続ける。`tx_watchdog_sec` は全デバイスに1つの値なので、使うとサーボも0度へ動く。
+  方向は「ros2can にデバイスごとの `tx_watchdog` を提案する」(2026-11-25 にユーザーが選んだ)。
+  ros2can は RRST 共通なので、ここから勝手に変えない。進み具合はユーザーに確認する。
 - 実機を動かすときは、ほかの PC の `/joy` が混ざらないように `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`
   を付ける(RRST で実際に混ざった例がある。`robstride_ctrl/launch/robstride_ctrl.launch.py` 参照)。
 
@@ -120,7 +135,13 @@ ros2 topic hz /serial_tx_101
   enum の `k` 始まりは `robstride_ctrl` / `damiao_ctrl` の `slot_layout.hpp` にならった。
   RRST の既存パッケージ(`esc_ctrl` など)は関数が snake_case だが、このリポジトリでは camelCase に統一する。
 - ROS ノードの書き方は RRST の既存パッケージ(`esc_ctrl`、`robstride_ctrl`)に合わせる。
-  - タイマーやサブスクライバのコールバックは `std::bind(&クラス::関数, this, ...)` で渡す(ラムダにしない)。
+  - タイマーのコールバックは `std::bind(&クラス::関数, this)` で渡す。
+  - サブスクライバも、引数が `msg` だけなら `std::bind(&クラス::関数, this, std::placeholders::_1)`。
+    **「何番目の基板か」のような引数を足すときはラムダにする**
+    (`[this, i](const 型::ConstSharedPtr msg) { onBoardData(msg, i); }`)。`std::bind` に余分な引数を付けると、
+    rclcpp がコールバックの型を判断できずにビルドできない。ラムダのサブスクライバは `cubemars_ctrl` にもある。
+    `std::function` で包む方法もあるが、RRST では使われていないので使わない。
+  - サブスクライバのメッセージは `ConstSharedPtr` で受ける(中身を書き換えないため)。
   - トピック名は先頭に `/` を付けない(`"serial_tx_" + std::to_string(id)`)。キューの深さは `10`。
   - 周期は `std::chrono::duration<double>(秒)` で渡す。
   - パブリッシャやタイマーは `rclcpp::Publisher<...>::SharedPtr` / `rclcpp::TimerBase::SharedPtr` の

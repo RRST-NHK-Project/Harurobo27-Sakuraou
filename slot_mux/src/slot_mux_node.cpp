@@ -17,18 +17,40 @@ private:
     rclcpp::TimerBase::SharedPtr timer_;
     std::vector<rclcpp::Subscription<std_msgs::msg::Int16MultiArray>::SharedPtr> board_subs_; //data_
 
-
-
     int device_id_;
     std::vector<std::string> boards_;
     std::vector<std::vector<int16_t>> board_data_;
     std::optional<slot_mux::FrameSetup> frame_setup_;
 
+    enum class TimeoutMode { kZero, kHold };
+    std::vector <TimeoutMode> timeout_modes_;
+    rclcpp::Duration timeout_{0, 0};
+
+    std::vector<rclcpp::Time> last_rx_time_;
+    std::vector<bool> timed_out_;
 
 
     void onTimer()
     {
         std_msgs::msg::Int16MultiArray msg;
+
+        const rclcpp::Time current = now();
+        for(size_t k = 0; k < boards_.size(); k++)
+        {
+            if (board_data_[k].empty()) continue;
+            if (current - last_rx_time_[k] <= timeout_) continue;
+            if (timed_out_[k]) continue;
+            timed_out_[k] = true;
+            if (timeout_modes_[k] == TimeoutMode::kZero)
+            {
+                board_data_[k].clear();
+                RCLCPP_WARN(get_logger(), "%s_txが届かないので0にしました", boards_[k].c_str());
+            }
+            else
+            {
+                RCLCPP_WARN(get_logger(), "%s_txが届かないので前回の値を保持します", boards_[k].c_str());
+            }
+        }
         msg.data = frame_setup_-> assembleFrame(board_data_);
         tx_pub_-> publish(msg);
 
@@ -38,11 +60,18 @@ private:
     {
         if(!frame_setup_-> isValidBoardData(msg->data))
         {
-            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "%s/tx の長さが違うので捨てました (%zu個)",
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "%s_tx の長さが違うので捨てました (%zu個)",
                 boards_[board_index].c_str(), msg->data.size());
             return;
         }
         board_data_[board_index] = msg->data;
+        last_rx_time_[board_index] = now();
+
+        if (timed_out_[board_index])
+        {
+            RCLCPP_INFO(get_logger(), "%s_tx が復活しました", boards_[board_index].c_str());
+            timed_out_[board_index] = false;
+        }
     }
 
 public:
@@ -54,8 +83,32 @@ public:
         frame_setup_.emplace(static_cast<int>(boards_.size()),slots_per_node);
         board_data_.resize(boards_.size());
 
+        last_rx_time_.assign(boards_.size(), now());
+        timed_out_.assign(boards_.size(), false);
+
         const double publish_rate_hz = declare_parameter<double>("publish_rate_hz" ,50.0);
         if (publish_rate_hz <= 0) throw std::invalid_argument("publish_rateは0より大きくしてください");
+
+
+        const double timeout_sec = declare_parameter<double>("timeout_sec", 0.5);
+        if (timeout_sec <= 0.0) throw std::invalid_argument("timeout_secは0より大きくしてください");
+        timeout_ = rclcpp::Duration::from_seconds(timeout_sec);
+
+        const auto modes = declare_parameter<std::vector<std::string>>("timeout_modes", std::vector<std::string>{});
+        if (modes.size() != boards_.size())
+        {
+            throw std::invalid_argument("timeout_modesの数(" + std::to_string(modes.size()) + ")がboardsの数("
+            + std::to_string(boards_.size()) + ")と一致しません");
+        }
+
+        for(const auto &mode : modes)
+        {
+            if(mode == "zero") timeout_modes_.push_back(TimeoutMode::kZero);
+            else if(mode == "hold") timeout_modes_.push_back(TimeoutMode::kHold);
+            else throw std::invalid_argument("timeout_modesの要素はzeroかholdである必要があります。無効な値:" + mode);
+        }
+
+
 
         tx_pub_ = create_publisher<std_msgs::msg::Int16MultiArray>("serial_tx_" + std::to_string(device_id_), 10);
         timer_ = create_wall_timer(

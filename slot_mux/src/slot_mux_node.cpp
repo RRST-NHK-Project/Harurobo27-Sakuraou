@@ -12,12 +12,19 @@ class SlotMuxNode : public rclcpp::Node
 private:
 
     rclcpp::Publisher<std_msgs::msg::Int16MultiArray>::SharedPtr tx_pub_;
+
+
     rclcpp::TimerBase::SharedPtr timer_;
+    std::vector<rclcpp::Subscription<std_msgs::msg::Int16MultiArray>::SharedPtr> board_subs_; //data_
+
+
 
     int device_id_;
     std::vector<std::string> boards_;
     std::vector<std::vector<int16_t>> board_data_;
     std::optional<slot_mux::FrameSetup> frame_setup_;
+
+
 
     void onTimer()
     {
@@ -26,6 +33,18 @@ private:
         tx_pub_-> publish(msg);
 
     }
+
+    void onBoardData(const std_msgs::msg::Int16MultiArray::ConstSharedPtr msg, size_t board_index)
+    {
+        if(!frame_setup_-> isValidBoardData(msg->data))
+        {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "%s/tx の長さが違うので捨てました (%zu個)",
+                boards_[board_index].c_str(), msg->data.size());
+            return;
+        }
+        board_data_[board_index] = msg->data;
+    }
+
 public:
     SlotMuxNode() : Node("slot_mux_node")
     {
@@ -43,6 +62,14 @@ public:
                 std::chrono::duration<double>(1.0 / publish_rate_hz),
                 std::bind(&SlotMuxNode::onTimer,this));
 
+        for(size_t i = 0; i < boards_.size(); i++)
+        {
+            board_subs_.push_back(create_subscription<std_msgs::msg::Int16MultiArray>(
+                boards_[i] +  "_tx", 10,
+                [this,i](const std_msgs::msg::Int16MultiArray::ConstSharedPtr msg)
+                { onBoardData(msg, i) ;}));
+
+        }
 
         RCLCPP_INFO(get_logger(), "slot_mux Activate | device_id:%d,基板%zu枚, %dスロット使用",device_id_ ,boards_.size(), frame_setup_-> totalSlots() );
     }

@@ -21,7 +21,7 @@ ament_target_dependencies(slot_mux_node rclcpp std_msgs)
 install(TARGETS slot_mux_node
   DESTINATION lib/${PROJECT_NAME})
 
-install(DIRECTORY config
+install(DIRECTORY launch config
   DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)

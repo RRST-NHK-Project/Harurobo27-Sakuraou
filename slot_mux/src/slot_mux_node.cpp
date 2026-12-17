@@ -89,7 +89,6 @@ public:
         const double publish_rate_hz = declare_parameter<double>("publish_rate_hz" ,50.0);
         if (publish_rate_hz <= 0) throw std::invalid_argument("publish_rateは0より大きくしてください");
 
-
         const double timeout_sec = declare_parameter<double>("timeout_sec", 0.5);
         if (timeout_sec <= 0.0) throw std::invalid_argument("timeout_secは0より大きくしてください");
         timeout_ = rclcpp::Duration::from_seconds(timeout_sec);
